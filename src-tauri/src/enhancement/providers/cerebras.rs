@@ -17,6 +17,7 @@ const MODELS: &[&str] = &[
     "llama3.1-8b",
     "qwen-3-235b-a22b-instruct-2507",
     "zai-glm-4.7",
+    "gemma-4-31b",
 ];
 
 #[async_trait]

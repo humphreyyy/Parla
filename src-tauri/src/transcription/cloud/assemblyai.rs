@@ -7,8 +7,7 @@
 //   3. Poll       : GET /v2/transcript/{id} chaque seconde         -> text quand status=completed
 // Auth : header `Authorization: <apiKey>` (PAS de Bearer cote AssemblyAI).
 //
-// Le mapping `speech_models` est repris de LLMkit (universal-3-pro inclut un
-// fallback universal-2 pour les langues non-pro). Le custom_vocabulary devient
+// Le modele courant est Universal-3.5 Pro (`universal-3-5-pro`). Le custom_vocabulary devient
 // `keyterms_prompt`, lui-meme normalise (max 50 chars / 6 mots / 100 entrees,
 // dedup case-insensitive). On retourne le texte final ou bail en cas d'erreur.
 
@@ -20,6 +19,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::catalog::{
+    canonical_cloud_model_id, ASSEMBLYAI_PROVIDER_ID, ASSEMBLYAI_UNIVERSAL35_MODEL_ID,
+};
 use super::http::{batch_client, map_http_err};
 use super::provider::{CloudTranscriptionProvider, TranscribeRequest};
 
@@ -82,7 +84,8 @@ impl CloudTranscriptionProvider for AssemblyAiProvider {
         let upload_url = upload(&client, api_key, bytes).await?;
 
         // 2. Cree le job
-        let speech_models = speech_models_for(&request.model);
+        let model = canonical_cloud_model_id(ASSEMBLYAI_PROVIDER_ID, &request.model);
+        let speech_models = speech_models_for(model);
         let primary = speech_models.first().copied().unwrap_or(&request.model);
         let keyterms = normalize_keyterms(&request.custom_vocabulary);
 
@@ -100,7 +103,11 @@ impl CloudTranscriptionProvider for AssemblyAiProvider {
                 payload.insert("language_code".into(), json!(lang));
             }
             _ => {
-                payload.insert("language_detection".into(), json!(true));
+                // Universal-3.5 Pro detects and switches languages natively;
+                // no separate language-detection pass is needed.
+                if model != ASSEMBLYAI_UNIVERSAL35_MODEL_ID {
+                    payload.insert("language_detection".into(), json!(true));
+                }
             }
         }
 
@@ -112,8 +119,9 @@ impl CloudTranscriptionProvider for AssemblyAiProvider {
             .to_string();
         let supports_prompt = supports_prompt(&speech_models);
         if supports_prompt && !trimmed_prompt.is_empty() {
-            payload.insert("prompt".into(), json!(append_keyterms(&keyterms, &trimmed_prompt)));
-        } else if !keyterms.is_empty() && supports_keyterms(primary) {
+            payload.insert("prompt".into(), json!(trimmed_prompt));
+        }
+        if !keyterms.is_empty() && supports_keyterms(primary) {
             payload.insert("keyterms_prompt".into(), json!(keyterms));
         }
 
@@ -202,11 +210,12 @@ async fn poll_transcript(
     }
 }
 
-/// Resolution VoiceInk LLMkit AssemblyAIClient.swift `speechModels(for:)`.
-/// `universal-3-pro` ajoute un fallback `universal-2` pour les langues non-pro.
+/// Resolution du champ `speech_models` de l'API AssemblyAI.
 fn speech_models_for(model: &str) -> Vec<&str> {
     match model {
-        "universal-3-pro" => vec!["universal-3-pro", "universal-2"],
+        ASSEMBLYAI_UNIVERSAL35_MODEL_ID => vec![ASSEMBLYAI_UNIVERSAL35_MODEL_ID],
+        // Compatibilite avec les appels directs utilisant l'ancien ID.
+        "universal-3-pro" => vec![ASSEMBLYAI_UNIVERSAL35_MODEL_ID],
         "universal-2" => vec!["universal-2"],
         "universal-streaming"
         | "universal-streaming-english"
@@ -217,13 +226,15 @@ fn speech_models_for(model: &str) -> Vec<&str> {
 }
 
 fn supports_prompt(speech_models: &[&str]) -> bool {
-    speech_models.contains(&"universal-3-pro")
+    speech_models.contains(&ASSEMBLYAI_UNIVERSAL35_MODEL_ID)
+        || speech_models.contains(&"universal-3-pro")
 }
 
 fn supports_keyterms(primary_model: &str) -> bool {
     matches!(
         primary_model,
-        "universal-3-pro"
+        ASSEMBLYAI_UNIVERSAL35_MODEL_ID
+            | "universal-3-pro"
             | "u3-rt-pro"
             | "universal-streaming"
             | "universal-streaming-english"
@@ -253,13 +264,6 @@ fn normalize_keyterms(raw: &[String]) -> Vec<String> {
         }
     }
     out
-}
-
-fn append_keyterms(keyterms: &[String], prompt: &str) -> String {
-    if keyterms.is_empty() {
-        return prompt.to_string();
-    }
-    format!("{prompt}\n\nKey terms: {}", keyterms.join(", "))
 }
 
 // Empeche les warnings dead_code si certaines branches ne sont jamais
@@ -303,10 +307,18 @@ mod tests {
     }
 
     #[test]
-    fn speech_models_universal3_includes_fallback() {
+    fn speech_models_universal35_uses_the_current_model() {
+        assert_eq!(
+            speech_models_for(ASSEMBLYAI_UNIVERSAL35_MODEL_ID),
+            vec![ASSEMBLYAI_UNIVERSAL35_MODEL_ID]
+        );
+    }
+
+    #[test]
+    fn speech_models_legacy_id_is_upgraded() {
         assert_eq!(
             speech_models_for("universal-3-pro"),
-            vec!["universal-3-pro", "universal-2"]
+            vec![ASSEMBLYAI_UNIVERSAL35_MODEL_ID]
         );
     }
 

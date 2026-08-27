@@ -5,7 +5,9 @@ use tauri::{AppHandle, State};
 
 use crate::services::api_keys;
 use crate::transcription::cloud::{
-    catalog::{cloud_providers, CloudProviderInfo, CLOUD_MODELS},
+    catalog::{
+        canonical_cloud_model_id, cloud_providers, CloudProviderInfo, CLOUD_MODELS,
+    },
     provider::TranscribeRequest,
     CloudRegistry,
 };
@@ -104,8 +106,9 @@ pub async fn cloud_transcribe_wav(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("aucune cle API pour {}", args.provider))?;
 
+    let model = canonical_cloud_model_id(&args.provider, &args.model).to_string();
     let req = TranscribeRequest {
-        model: args.model.clone(),
+        model: model.clone(),
         language: args.language,
         prompt: args.prompt,
         custom_vocabulary: args.custom_vocabulary,
@@ -120,7 +123,7 @@ pub async fn cloud_transcribe_wav(
     Ok(CloudTranscribeResponse {
         text,
         provider: args.provider,
-        model: args.model,
+        model,
         duration_ms: start.elapsed().as_millis() as u64,
     })
 }

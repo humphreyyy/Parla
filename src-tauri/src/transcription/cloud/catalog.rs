@@ -63,11 +63,34 @@ const XAI_LANGS: &[&str] = &[
     "th", "tr", "vi",
 ];
 
-/// AssemblyAI Universal : 6 langues + auto. La liste est celle declaree par
-/// VoiceInk AssemblyAIProvider.swift (la realtime / streaming list, identique
-/// pour les 2 modeles cote Parla puisqu'on ne switche pas batch/streaming).
-const ASSEMBLYAI_LANGS: &[&str] =
+/// AssemblyAI Universal-3.5 Pro : 18 langues + auto-detect. Le modele gere
+/// nativement le code-switching entre ces langues.
+const ASSEMBLYAI_UNIVERSAL35_LANGS: &[&str] = &[
+    "auto", "de", "en", "es", "fr", "it", "pt", "ar", "da", "nl", "fi", "he",
+    "hi", "ja", "zh", "no", "sv", "tr", "vi",
+];
+
+/// AssemblyAI Universal Streaming / Universal-3 Pro Streaming : 6 langues +
+/// auto-detect. Ce modele reste disponible comme option distincte.
+const ASSEMBLYAI_STREAMING_LANGS: &[&str] =
     &["auto", "de", "en", "es", "fr", "it", "pt"];
+
+pub const ASSEMBLYAI_PROVIDER_ID: &str = "assemblyai";
+pub const ASSEMBLYAI_UNIVERSAL35_MODEL_ID: &str = "universal-3-5-pro";
+const ASSEMBLYAI_LEGACY_UNIVERSAL3_MODEL_ID: &str = "universal-3-pro";
+
+/// Convertit l'ancien identifiant Parla vers le modele AssemblyAI actuel.
+/// Cela permet aux installations existantes de migrer sans modifier leur
+/// fichier de reglages a la main.
+pub fn canonical_cloud_model_id<'a>(provider_id: &str, model_id: &'a str) -> &'a str {
+    if provider_id == ASSEMBLYAI_PROVIDER_ID
+        && model_id == ASSEMBLYAI_LEGACY_UNIVERSAL3_MODEL_ID
+    {
+        ASSEMBLYAI_UNIVERSAL35_MODEL_ID
+    } else {
+        model_id
+    }
+}
 
 /// Cartesia Ink Whisper : 100 langues, PAS d'auto-detect (langue
 /// obligatoire dans la query string). Source CartesiaProvider.swift.
@@ -365,28 +388,28 @@ pub const CLOUD_MODELS: &[CloudModelInfo] = &[
     },
     // AssemblyAI
     CloudModelInfo {
-        provider_id: "assemblyai",
-        model_id: "universal-3-pro",
-        display_name: "Universal-3 Pro (AssemblyAI)",
+        provider_id: ASSEMBLYAI_PROVIDER_ID,
+        model_id: ASSEMBLYAI_UNIVERSAL35_MODEL_ID,
+        display_name: "Universal-3.5 Pro (AssemblyAI)",
         supports_batch: true,
         supports_streaming: true,
         multilingual: true,
-        notes: "Modele AssemblyAI le plus precis avec realtime. Batch via upload + poll.",
-        speed: 0.94,
-        accuracy: 0.98,
-        language_codes: ASSEMBLYAI_LANGS,
+        notes: "Modele AssemblyAI le plus precis, batch et realtime, avec code-switching natif.",
+        speed: 0.95,
+        accuracy: 0.99,
+        language_codes: ASSEMBLYAI_UNIVERSAL35_LANGS,
     },
     CloudModelInfo {
-        provider_id: "assemblyai",
+        provider_id: ASSEMBLYAI_PROVIDER_ID,
         model_id: "universal-streaming",
         display_name: "Universal-2 (AssemblyAI)",
         supports_batch: true,
         supports_streaming: true,
         multilingual: true,
-        notes: "Universal-2 streaming auto-detect, plus rapide que Universal-3 Pro.",
+        notes: "Universal-2 streaming auto-detect, plus rapide que Universal-3.5 Pro.",
         speed: 0.96,
         accuracy: 0.92,
-        language_codes: ASSEMBLYAI_LANGS,
+        language_codes: ASSEMBLYAI_STREAMING_LANGS,
     },
 ];
 
@@ -505,5 +528,17 @@ mod tests {
                 m.model_id
             );
         }
+    }
+
+    #[test]
+    fn assemblyai_universal35_is_canonical_and_available_for_both_paths() {
+        let model = find_model(ASSEMBLYAI_PROVIDER_ID, ASSEMBLYAI_UNIVERSAL35_MODEL_ID)
+            .expect("Universal-3.5 Pro doit etre catalogue");
+        assert!(model.supports_batch);
+        assert!(model.supports_streaming);
+        assert_eq!(
+            canonical_cloud_model_id(ASSEMBLYAI_PROVIDER_ID, "universal-3-pro"),
+            ASSEMBLYAI_UNIVERSAL35_MODEL_ID
+        );
     }
 }

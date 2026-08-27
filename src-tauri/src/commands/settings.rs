@@ -8,7 +8,10 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_store::StoreExt;
 
 use crate::text_processing::filler_words;
-use crate::transcription::pipeline;
+use crate::transcription::{
+    cloud::catalog::canonical_cloud_model_id,
+    pipeline,
+};
 
 const STORE_FILE: &str = "parla.settings.json";
 
@@ -75,6 +78,26 @@ pub fn get_transcription_source(app: AppHandle) -> TranscriptionSource {
     let Some(store) = app.store(STORE_FILE).ok() else {
         return TranscriptionSource::default();
     };
+    let cloud_provider = store
+        .get("selected_cloud_provider")
+        .and_then(|v| v.as_str().map(|s| s.to_string()));
+    let cloud_model = store
+        .get("selected_cloud_model")
+        .and_then(|v| v.as_str().map(|s| s.to_string()));
+    let cloud_model = match (cloud_provider.as_deref(), cloud_model) {
+        (Some(provider), Some(model)) => {
+            let canonical = canonical_cloud_model_id(provider, &model);
+            if canonical != model.as_str() {
+                store.set(
+                    "selected_cloud_model",
+                    serde_json::Value::String(canonical.to_string()),
+                );
+                let _ = store.save();
+            }
+            Some(canonical.to_string())
+        }
+        (_, model) => model,
+    };
     TranscriptionSource {
         kind: store
             .get("transcription_source_kind")
@@ -83,12 +106,8 @@ pub fn get_transcription_source(app: AppHandle) -> TranscriptionSource {
         whisper_model_id: store
             .get("selected_whisper_model")
             .and_then(|v| v.as_str().map(|s| s.to_string())),
-        cloud_provider: store
-            .get("selected_cloud_provider")
-            .and_then(|v| v.as_str().map(|s| s.to_string())),
-        cloud_model: store
-            .get("selected_cloud_model")
-            .and_then(|v| v.as_str().map(|s| s.to_string())),
+        cloud_provider,
+        cloud_model,
         parakeet_model_id: store
             .get("selected_parakeet_model")
             .and_then(|v| v.as_str().map(|s| s.to_string())),

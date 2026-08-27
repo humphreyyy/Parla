@@ -29,6 +29,7 @@ use super::session::{
     connect_ws, drain_ws_messages, i16_to_le_bytes, StreamingChannels, StreamingConfig,
     StreamingEvent, StreamingProvider,
 };
+use crate::transcription::cloud::catalog::ASSEMBLYAI_UNIVERSAL35_MODEL_ID;
 
 pub struct AssemblyAiStreaming;
 
@@ -201,7 +202,10 @@ fn build_streaming_url(config: &StreamingConfig) -> String {
 }
 
 fn is_universal3_pro(model: &str) -> bool {
-    matches!(model, "universal-3-pro" | "u3-rt-pro")
+    matches!(
+        model,
+        ASSEMBLYAI_UNIVERSAL35_MODEL_ID | "universal-3-pro" | "u3-rt-pro"
+    )
 }
 
 fn should_detect_language(language: Option<&str>) -> bool {
@@ -214,7 +218,8 @@ fn should_detect_language(language: Option<&str>) -> bool {
 fn supports_keyterms(model: &str) -> bool {
     matches!(
         model,
-        "universal-3-pro"
+        ASSEMBLYAI_UNIVERSAL35_MODEL_ID
+            | "universal-3-pro"
             | "u3-rt-pro"
             | "universal-streaming"
             | "universal-streaming-english"
@@ -224,6 +229,9 @@ fn supports_keyterms(model: &str) -> bool {
 
 /// Nom du modele pour le query param `speech_model`. Map identique a LLMkit.
 fn streaming_model(model: &str, language: Option<&str>) -> String {
+    if model == ASSEMBLYAI_UNIVERSAL35_MODEL_ID {
+        return ASSEMBLYAI_UNIVERSAL35_MODEL_ID.into();
+    }
     if model == "universal-3-pro" || model == "u3-rt-pro" {
         return "u3-rt-pro".into();
     }
@@ -362,6 +370,10 @@ mod tests {
     #[test]
     fn streaming_model_resolution() {
         assert_eq!(streaming_model("universal-3-pro", Some("fr")), "u3-rt-pro");
+        assert_eq!(
+            streaming_model(ASSEMBLYAI_UNIVERSAL35_MODEL_ID, Some("de")),
+            ASSEMBLYAI_UNIVERSAL35_MODEL_ID
+        );
         assert_eq!(
             streaming_model("universal-streaming", Some("en")),
             "universal-streaming-english"

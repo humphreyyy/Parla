@@ -28,7 +28,7 @@ use crate::text_processing::{
 };
 use crate::transcription::{
     cloud::{
-        catalog::CLOUD_MODELS,
+        catalog::{canonical_cloud_model_id, CLOUD_MODELS},
         provider::TranscribeRequest,
         streaming::{StreamingConfig, StreamingHandle, StreamingRegistry},
         CloudRegistry,
@@ -243,7 +243,11 @@ pub fn active_streaming_target(app: &AppHandle) -> Option<(String, String)> {
         .get("selected_cloud_provider")?
         .as_str()?
         .to_string();
-    let model = store.get("selected_cloud_model")?.as_str()?.to_string();
+    let raw_model = store
+        .get("selected_cloud_model")?
+        .as_str()?
+        .to_string();
+    let model = canonical_cloud_model_id(&provider, &raw_model).to_string();
     if supports_streaming(&provider, &model) {
         Some((provider, model))
     } else {
@@ -296,18 +300,31 @@ pub async fn finalize_streaming_session(
     app: AppHandle,
     handle: StreamingHandle,
 ) -> Result<()> {
-    let start = std::time::Instant::now();
-    let text = handle.finalize().await?;
-    let duration_ms = start.elapsed().as_millis() as u64;
-    info!(chars = text.len(), duration_ms, "Streaming cloud finalise");
-    mark_transcribed_in_history(
-        &app,
-        &text,
-        duration_ms,
-        "streaming",
-        get_language(&app).as_deref(),
-    );
-    let result = finalize_text(&app, text, duration_ms).await;
+    // Keep the recorder lifecycle symmetrical with the batch pipeline. The
+    // streaming branch used to return here without closing the mini-recorder,
+    // leaving it visibly stuck on "Enhancing" after finalize_text completed.
+    // Wrapping the work also makes sure the window is dismissed when an error
+    // occurs before the final pipeline event is emitted.
+    let result = async {
+        let start = std::time::Instant::now();
+        let text = handle.finalize().await?;
+        let duration_ms = start.elapsed().as_millis() as u64;
+        info!(chars = text.len(), duration_ms, "Streaming cloud finalise");
+        mark_transcribed_in_history(
+            &app,
+            &text,
+            duration_ms,
+            "streaming",
+            get_language(&app).as_deref(),
+        );
+        finalize_text(&app, text, duration_ms).await
+    }
+    .await;
+
+    // Give the frontend a short moment to receive the terminal event before
+    // dismissing the recorder, matching the batch path.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    mini_recorder::close(&app);
     // Fin de la session Power Mode (idem branche batch).
     crate::power_mode::session::end_session(&app);
     let _ = app.emit("power_mode:active", serde_json::Value::Null);
@@ -410,6 +427,7 @@ fn resolve_source(app: &AppHandle) -> Source {
                 .get("selected_cloud_model")
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
                 .unwrap_or_default();
+            let model = canonical_cloud_model_id(&provider, &model).to_string();
             Source::Cloud { provider, model }
         }
         "parakeet" => Source::Parakeet {
