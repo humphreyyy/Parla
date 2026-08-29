@@ -26,21 +26,20 @@ pub fn capture_foreground(active: &ActiveWindow) -> Result<CaptureResult> {
     if windows.is_empty() {
         return Err(anyhow!("aucune fenetre detectee"));
     }
-    // Trouve la fenetre correspondante : priorite au match PID, sinon titre,
-    // sinon la premiere non minimisee.
+    // Trouve la fenetre correspondante : priorite au match PID, sinon titre.
+    // Ne retombe pas sur une fenetre arbitraire : l'appelant a memorise la
+    // fenetre cible avant d'ouvrir la mini-recorder.
     let target = windows
         .iter()
         .find(|w| {
-            !w.is_minimized().unwrap_or(true)
-                && w.pid().map(|p| p == active.pid).unwrap_or(false)
+            !w.is_minimized().unwrap_or(true) && w.pid().map(|p| p == active.pid).unwrap_or(false)
         })
         .or_else(|| {
-            windows
-                .iter()
-                .find(|w| !w.is_minimized().unwrap_or(true) && w.title().unwrap_or_default() == active.title)
+            windows.iter().find(|w| {
+                !w.is_minimized().unwrap_or(true) && w.title().unwrap_or_default() == active.title
+            })
         })
-        .or_else(|| windows.iter().find(|w| !w.is_minimized().unwrap_or(true)))
-        .ok_or_else(|| anyhow!("aucune fenetre capturable"))?;
+        .ok_or_else(|| anyhow!("fenetre active non capturable"))?;
 
     let rgba: RgbaImage = target
         .capture_image()

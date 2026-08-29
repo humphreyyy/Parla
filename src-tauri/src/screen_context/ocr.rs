@@ -10,6 +10,48 @@ use anyhow::{anyhow, Result};
 use windows::Graphics::Imaging::BitmapDecoder;
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+
+/// Windows Runtime is apartment/thread-affine. Tokio's blocking pool does
+/// not guarantee that a worker has been initialized for WinRT, so establish
+/// an MTA before creating any Media.Ocr/Imaging objects. If another library
+/// already initialized the worker as STA, COM has still been initialized and
+/// we leave ownership of that apartment with the caller.
+struct WinRtApartment {
+    uninitialize: bool,
+}
+
+impl WinRtApartment {
+    fn initialize() -> Result<Self> {
+        let uninitialize = unsafe {
+            match RoInitialize(RO_INIT_MULTITHREADED) {
+                Ok(()) => true,
+                Err(error) if error.code() == RPC_E_CHANGED_MODE => false,
+                Err(error) => return Err(anyhow!("RoInitialize: {error}")),
+            }
+        };
+
+        Ok(Self { uninitialize })
+    }
+}
+
+impl Drop for WinRtApartment {
+    fn drop(&mut self) {
+        if self.uninitialize {
+            unsafe { RoUninitialize() };
+        }
+    }
+}
+
+/// Check whether Windows has an OCR language pack available for the current
+/// user. This uses the same apartment setup as recognition itself.
+pub fn check_available() -> Result<()> {
+    let _apartment = WinRtApartment::initialize()?;
+    OcrEngine::TryCreateFromUserProfileLanguages()
+        .map(|_| ())
+        .map_err(|e| anyhow!("OcrEngine create: {e}"))
+}
 
 /// Execute l'OCR sur un buffer PNG. Renvoie le texte reconnu ligne par ligne,
 /// joint par `\n` (equivalent VoiceInk).
@@ -17,6 +59,10 @@ pub fn recognize_png(png: &[u8]) -> Result<String> {
     if png.is_empty() {
         return Err(anyhow!("png vide"));
     }
+
+    // All Windows Runtime objects below are created and consumed on this
+    // same initialized worker thread.
+    let _apartment = WinRtApartment::initialize()?;
 
     // Cree un moteur OCR avec les langues du profil utilisateur.
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
@@ -26,8 +72,8 @@ pub fn recognize_png(png: &[u8]) -> Result<String> {
     let stream = InMemoryRandomAccessStream::new()
         .map_err(|e| anyhow!("InMemoryRandomAccessStream: {e}"))?;
 
-    let writer = DataWriter::CreateDataWriter(&stream)
-        .map_err(|e| anyhow!("DataWriter create: {e}"))?;
+    let writer =
+        DataWriter::CreateDataWriter(&stream).map_err(|e| anyhow!("DataWriter create: {e}"))?;
     writer
         .WriteBytes(png)
         .map_err(|e| anyhow!("DataWriter WriteBytes: {e}"))?;
@@ -46,9 +92,7 @@ pub fn recognize_png(png: &[u8]) -> Result<String> {
         .map_err(|e| anyhow!("DataWriter DetachStream: {e}"))?;
 
     // Remet la position au debut pour le decoder.
-    stream
-        .Seek(0)
-        .map_err(|e| anyhow!("stream Seek: {e}"))?;
+    stream.Seek(0).map_err(|e| anyhow!("stream Seek: {e}"))?;
 
     let decoder = BitmapDecoder::CreateAsync(&stream)
         .map_err(|e| anyhow!("BitmapDecoder CreateAsync: {e}"))?

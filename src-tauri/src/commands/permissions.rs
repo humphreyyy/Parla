@@ -63,9 +63,9 @@ pub fn check_permissions(app: AppHandle) -> PermissionStatus {
         }
     };
 
-    // OCR : tente de creer un OcrEngine. None si aucun pack langue installe.
-    let ocr = match windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages() {
-        Ok(_) => PermissionState {
+    // OCR : utilise le meme setup WinRT que le chemin de reconnaissance.
+    let ocr = match crate::screen_context::ocr::check_available() {
+        Ok(()) => PermissionState {
             ok: true,
             label_key: "permissions.ocr.available".into(),
             label_args: None,

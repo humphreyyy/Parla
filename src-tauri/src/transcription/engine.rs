@@ -63,6 +63,20 @@ fn select_power_mode(app: &AppHandle, index: usize) {
 
 fn start(app: &AppHandle, manager: &Arc<HotkeyManager>, state: &tauri::State<RecorderState>) {
     let _ = app.emit("hotkey:action", "start");
+    // Memorise la fenetre OCR avant que la mini-recorder ne puisse changer
+    // la fenetre foreground. En cas d'echec, la capture est ignoree : il ne
+    // faut jamais OCR une fenetre arbitraire.
+    let screen_context_target = if screen_context::service::is_enabled(app) {
+        match crate::power_mode::active_window::foreground_window() {
+            Ok(active) => Some(active),
+            Err(e) => {
+                warn!("screen context foreground_window: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     // Sauvegarde le HWND de l'app actuellement focus AVANT d'ouvrir
     // la mini-recorder (qui peut voler le focus). On le restaure
     // juste avant Ctrl+V au moment du paste.
@@ -88,7 +102,7 @@ fn start(app: &AppHandle, manager: &Arc<HotkeyManager>, state: &tauri::State<Rec
     // Capture + OCR de la fenetre active (background). Remplit
     // le cache consomme par l'enhancement service pour le bloc
     // <CURRENT_WINDOW_CONTEXT>. No-op si la feature est desactivee.
-    screen_context::service::trigger_capture(app);
+    screen_context::service::trigger_capture(app, screen_context_target);
     // Mute the default audio output so notifications / videos / calls
     // don't bleed into the dictation (VoiceInk MediaController). No-op
     // if the feature is disabled. Restored in stop() / cancel().
@@ -125,9 +139,7 @@ fn stop(app: &AppHandle, manager: &Arc<HotkeyManager>, state: &tauri::State<Reco
             if let Some(handle) = streaming_handle {
                 let app_bg = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) =
-                        pipeline::finalize_streaming_session(app_bg, handle).await
-                    {
+                    if let Err(e) = pipeline::finalize_streaming_session(app_bg, handle).await {
                         warn!("finalize streaming: {e}");
                     }
                 });
@@ -171,13 +183,9 @@ async fn start_with_streaming(
     model: String,
 ) -> anyhow::Result<()> {
     let language = pipeline::get_language(&app);
-    let handle = pipeline::start_streaming_session(
-        app.clone(),
-        provider.clone(),
-        model.clone(),
-        language,
-    )
-    .await?;
+    let handle =
+        pipeline::start_streaming_session(app.clone(), provider.clone(), model.clone(), language)
+            .await?;
 
     // Ligne history pending (avant le start recording pour que l'UI puisse
     // deja la voir).

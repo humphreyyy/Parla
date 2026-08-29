@@ -45,9 +45,7 @@ pub fn is_enabled(app: &AppHandle) -> bool {
 }
 
 pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<()> {
-    let store = app
-        .store(STORE_FILE)
-        .map_err(|e| anyhow!("store: {e}"))?;
+    let store = app.store(STORE_FILE).map_err(|e| anyhow!("store: {e}"))?;
     store.set(KEY_ENABLED, serde_json::Value::Bool(enabled));
     store.save().map_err(|e| anyhow!("store save: {e}"))
 }
@@ -68,6 +66,14 @@ pub fn clear(app: &AppHandle) {
 /// Capture la fenetre active + OCR + met a jour le cache. Drop si une
 /// capture est deja en cours. Bloquant : a appeler depuis spawn_blocking.
 pub fn capture_and_ocr(app: &AppHandle) -> Result<Option<String>> {
+    let active = foreground_window()?;
+    capture_and_ocr_for_active_window(app, active)
+}
+
+fn capture_and_ocr_for_active_window(
+    app: &AppHandle,
+    active: crate::power_mode::active_window::ActiveWindow,
+) -> Result<Option<String>> {
     let state = app
         .try_state::<ScreenContextState>()
         .ok_or_else(|| anyhow!("ScreenContextState absent"))?;
@@ -82,7 +88,6 @@ pub fn capture_and_ocr(app: &AppHandle) -> Result<Option<String>> {
     }
 
     let result = (|| -> Result<String> {
-        let active = foreground_window()?;
         let start = Instant::now();
         let cap = capture::capture_foreground(&active)?;
         let text = ocr::recognize_png(&cap.png)?;
@@ -132,20 +137,33 @@ pub fn capture_and_ocr(app: &AppHandle) -> Result<Option<String>> {
     }
 }
 
-/// Helper a appeler au record start : si enabled, lance la capture en
-/// background (tokio::task::spawn_blocking). Ne bloque pas le hotkey.
-pub fn trigger_capture(app: &AppHandle) {
+/// Helper a appeler au record start : `active` doit etre capture avant
+/// l'ouverture de la mini-recorder, qui peut sinon devenir la fenetre
+/// foreground pendant que le travail OCR demarre.
+///
+/// Si la fenetre d'origine n'a pas pu etre determinee, on ignore la capture
+/// plutot que de capturer une fenetre arbitraire.
+pub fn trigger_capture(
+    app: &AppHandle,
+    active: Option<crate::power_mode::active_window::ActiveWindow>,
+) {
     if !is_enabled(app) {
         return;
     }
+    let Some(active) = active else {
+        warn!("screen context capture skipped: foreground window unavailable");
+        return;
+    };
+
     let app_bg: AppHandle = app.clone();
     // Utilise tauri async_runtime pour rester coherent avec les autres tasks.
     tauri::async_runtime::spawn(async move {
-        let app_inner = app_bg.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = capture_and_ocr(&app_inner);
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            let _ = capture_and_ocr_for_active_window(&app_bg, active);
         })
-        .await;
+        .await
+        {
+            warn!("screen context OCR worker join failed: {e}");
+        }
     });
 }
-
